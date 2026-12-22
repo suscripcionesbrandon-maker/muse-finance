@@ -1,0 +1,49 @@
+/* Muse Finance Cuentas v2: cargar DESPUÉS de app.js. No modifica MOVIMIENTOS. */
+(()=>{'use strict';
+const $=id=>document.getElementById(id);
+const KEY='mf_accounts_events_v2',SHEET='CUENTAS';
+const templates=[['Banorte','TDC'],['BBVA','TDC'],['Citybanamex','TDC'],['NU','Débito'],['Viaje','Ahorro'],['Fondo de Emergencias','Ahorro'],['Caja de Ahorro','Ahorro'],['Cetes','Ahorro'],['GBM','Ahorro'],['Gastos Fijos','TDD'],['Mercado Pago','Ahorro']];
+let events=[];try{events=JSON.parse(localStorage.getItem(KEY)||'[]');if(!Array.isArray(events))events=[];}catch{events=[];}
+let syncing=false;
+const persist=()=>localStorage.setItem(KEY,JSON.stringify(events));
+const now=()=>new Date().toISOString();
+const money=n=>new Intl.NumberFormat('es-MX',{style:'currency',currency:'MXN'}).format(n);
+const months=days=>days/365;
+const seed=()=>{if(localStorage.getItem('mf_accounts_seeded_v2'))return;for(const [name,type] of templates){const id=crypto.randomUUID();events.push({eventId:crypto.randomUUID(),id,name,type,balance:0,rate:0,deleted:false,updated:now(),base:'',synced:false});}localStorage.setItem('mf_accounts_seeded_v2','yes');persist();};
+seed();
+const latest=()=>{const map=new Map();for(const e of [...events].sort((a,b)=>a.updated.localeCompare(b.updated)||a.eventId.localeCompare(b.eventId)))map.set(e.id,e);return [...map.values()].filter(e=>!e.deleted).sort((a,b)=>a.name.localeCompare(b.name,'es'));};
+const el=(tag,text,cls)=>{const object=document.createElement(tag);if(text!==undefined)object.textContent=text;if(cls)object.className=cls;return object;};
+const section=el('section');section.id='cuentas';section.className='page';section.innerHTML=`<div class="sectionrow"><h1>Mis cuentas</h1><button id="accountAdd" class="primary small">+ Cuenta</button></div><p class="hint">Los saldos son manuales. Las TDC representan deuda, no ahorro. Los intereses estimados no se suman al patrimonio.</p><div class="grid"><article class="tile"><small>Activos (MXN)</small><b id="accountAssets"></b></article><article class="tile"><small>Deudas TDC</small><b id="accountDebt"></b></article></div><article class="tile" style="margin-top:12px"><small>Patrimonio neto de estas cuentas</small><b id="accountNet"></b></article><div id="accountList" class="stack" style="margin-top:18px"></div><button id="accountSync" class="primary" style="margin-top:18px">Sincronizar cuentas con Sheets</button><p id="accountStatus" class="hint" role="status" aria-live="polite">Las cuentas nuevas comienzan con saldo cero.</p>`;
+document.querySelector('main').append(section);
+const b=el('button');b.dataset.page='cuentas';b.innerHTML='<span>▣</span>Cuentas';document.querySelector('nav').append(b);
+const style=el('style');style.textContent='nav{grid-template-columns:repeat(6,1fr)!important}nav button{font-size:9px!important}#cuentas .movement{align-items:flex-start}#cuentas .accountActions{display:flex;flex-direction:column;gap:4px}#cuentas .accountActions button{padding:7px;font-size:12px}#accountModal{width:min(96vw,440px)}#accountModal form>button{margin-top:15px;width:100%}';document.head.append(style);
+const dlg=el('dialog');dlg.id='accountModal';dlg.innerHTML=`<form id="accountForm"><h2 id="accountFormTitle">Cuenta</h2><label>Nombre<input name="name" required maxlength="70"></label><label>Tipo<select name="type"><option>TDC</option><option>Débito</option><option>TDD</option><option>Ahorro</option></select></label><label>Saldo (MXN), o deuda actual para TDC<input name="balance" type="number" min="0" max="999999999" step="0.01" required></label><label>Tasa efectiva anual estimada (%)<input name="rate" type="number" min="0" max="100" step="0.0001" required></label><small>Solo para cuentas de ahorro. Introduce la tasa de tu institución; no se consulta automáticamente.</small><div style="display:flex;gap:8px"><button type="button" id="accountCancel">Cancelar</button><button class="primary" type="submit">Guardar cambios</button></div></form>`;document.body.append(dlg);
+let editing='';const form=$('accountForm');
+function open(id=''){editing=id;const a=latest().find(x=>x.id===id);$('accountFormTitle').textContent=a?'Editar cuenta':'Nueva cuenta';form.elements.name.value=a?.name||'';form.elements.type.value=a?.type||'Ahorro';form.elements.balance.value=a?.balance??0;form.elements.rate.value=a?.rate??0;dlg.showModal();}
+$('accountAdd').addEventListener('click',()=>open());$('accountCancel').addEventListener('click',()=>dlg.close());
+form.addEventListener('submit',e=>{e.preventDefault();const v=form.elements,name=v.name.value.trim(),type=v.type.value,balance=Number(v.balance.value),rate=Number(v.rate.value);if(!name||!['TDC','TDD','Débito','Ahorro'].includes(type)||!Number.isFinite(balance)||balance<0||balance>999999999||!Number.isFinite(rate)||rate<0||rate>100){$('accountStatus').textContent='Datos inválidos. Revisa saldo, tasa y nombre.';return;}const prior=latest().find(x=>x.id===editing);events.push({eventId:crypto.randomUUID(),id:editing||crypto.randomUUID(),name,type,balance,rate:type==='Ahorro'?rate:0,deleted:false,updated:now(),base:prior?.eventId||'',synced:false});persist();dlg.close();render();void syncAccounts();});
+function del(id){const a=latest().find(x=>x.id===id);if(!a||!confirm('¿Eliminar la cuenta '+a.name+'? El historial de cambios seguirá en Google Sheets.'))return;events.push({...a,eventId:crypto.randomUUID(),updated:now(),base:a.eventId,deleted:true,synced:false});persist();render();void syncAccounts();}
+function render(){const list=$('accountList');list.replaceChildren();let assets=0,debt=0;for(const a of latest()){if(a.type==='TDC')debt+=a.balance;else assets+=a.balance;const card=el('article',undefined,'movement'),info=el('div',undefined,'info'),actions=el('div',undefined,'accountActions');info.append(el('b',a.name),el('small',a.type+' · '+money(a.balance)+(a.type==='TDC'?' adeudado':'')));
+if(a.type==='Ahorro'){const daily=a.balance*(Math.pow(1+a.rate/100,1/365)-1),month=a.balance*(Math.pow(1+a.rate/100,30/365)-1);info.append(el('small','Proyección: '+money(daily)+'/día · '+money(month)+'/30 días ('+a.rate+'% TEA)'));}
+actions.append(el('button','Editar'));actions.lastChild.addEventListener('click',()=>open(a.id));actions.append(el('button','Eliminar'));actions.lastChild.addEventListener('click',()=>del(a.id));card.append(info,actions);list.append(card);}
+$('accountAssets').textContent=money(assets);$('accountDebt').textContent=money(debt);$('accountNet').textContent=money(assets-debt);}
+for(const button of document.querySelectorAll('nav button')){if(button.dataset.page==='cuentas'){button.addEventListener('click',()=>{for(const p of document.querySelectorAll('.page'))p.classList.toggle('current',p.id==='cuentas');for(const n of document.querySelectorAll('nav button'))n.classList.toggle('active',n===button);window.scrollTo(0,0);});}else{button.addEventListener('click',()=>{section.classList.remove('current');b.classList.remove('active');});}}
+const heads=['EventoID','CuentaID','Nombre','Tipo','SaldoMXN','TasaTEA','Eliminada','Actualizado','BaseEventoID'];
+const route=s=>encodeURIComponent(s);
+function row(e){return [e.eventId,e.id,e.name,e.type,String(e.balance),String(e.rate),e.deleted?'SI':'NO',e.updated,e.base||''];}
+function fromRow(r){if(r.length<8||!r[0]||!r[1]||!Number.isFinite(Number(r[4]))||!Number.isFinite(Number(r[5]))||Number.isNaN(Date.parse(r[7])))return null;return {eventId:r[0],id:r[1],name:r[2],type:r[3],balance:Number(r[4]),rate:Number(r[5]),deleted:r[6]==='SI',updated:r[7],base:r[8]||'',synced:true};}
+async function ensureTab(id){const meta=await api('/'+id+'?fields=sheets.properties.title');if(!meta.sheets.some(s=>s.properties?.title===SHEET)){await api('/'+id+':batchUpdate','POST',{requests:[{addSheet:{properties:{title:SHEET}}}]});}
+const h=await api('/'+id+'/values/'+route("'CUENTAS'!A1:I1"));if(!h.values?.length)await api('/'+id+'/values/'+route("'CUENTAS'!A1:I1")+'?valueInputOption=RAW','PUT',{values:[heads]});else if(JSON.stringify(h.values[0])!==JSON.stringify(heads))throw Error('CUENTAS tiene encabezados diferentes: no modifiqué la hoja.');}
+async function load(id){const response=await api('/'+id+'/values/'+route("'CUENTAS'!A2:I"));return response.values||[];}
+async function syncAccounts(){if(syncing||!connected()||!spreadsheet())return;syncing=true;$('accountStatus').textContent='Sincronizando cuentas…';try{const id=encodeURIComponent(spreadsheet());await ensureTab(id);let remote=await load(id),ids=new Set(remote.map(r=>r[0]));
+// Evita duplicar las 11 cuentas iniciales en otro dispositivo ya sincronizado.
+const existingTemplates=new Set(remote.filter(r=>r[6]==='NO').map(r=>r[2]+'|'+r[3]));
+events=events.filter(e=>e.synced||e.base||e.balance!==0||e.rate!==0||e.deleted||!existingTemplates.has(e.name+'|'+e.type));persist();
+for(const e of events.filter(e=>!e.synced)){if(!ids.has(e.eventId)){await api('/'+id+'/values/'+route("'CUENTAS'!A:I")+':append?valueInputOption=RAW&insertDataOption=INSERT_ROWS','POST',{values:[row(e)]});ids.add(e.eventId);}e.synced=true;persist();}
+remote=await load(id);let imported=0,invalid=0;for(const r of remote){if(events.some(e=>e.eventId===r[0]))continue;const event=fromRow(r);if(event){events.push(event);imported++;}else invalid++;}persist();render();$('accountStatus').textContent=`Cuentas sincronizadas. Cambios importados: ${imported}. Filas inválidas: ${invalid}. Aviso: ediciones simultáneas se conservan como eventos; se muestra la última por fecha.`;}catch(e){$('accountStatus').textContent='Pendiente: '+e.message;}finally{syncing=false;}}
+$('accountSync').addEventListener('click',syncAccounts);
+// El botón principal de sincronización también activa CUENTAS; no modifica el flujo de MOVIMIENTOS.
+$('sync').addEventListener('click',()=>void syncAccounts());
+window.addEventListener('online',()=>void syncAccounts());
+render();
+})();
